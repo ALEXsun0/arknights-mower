@@ -215,6 +215,39 @@ def test_normal_round_saves_then_stops_without_a_future_start_notice(
 
 
 @pytest.mark.parametrize("due_work", [False, True])
+def test_stop_requested_during_drone_navigation(
+    production_idle_scheduler, stop_state, due_work
+):
+    solver = production_idle_scheduler.solver
+    solver.drone_room = "room_1_2"
+    solver.drone_time = None
+    solver.op_data.run_order_rooms = set()
+    solver.drone = Mock()
+    solver._idle_sleep = Mock()
+
+    def request_stop(_scene):
+        assert round_stop.request_stop()
+        if due_work:
+            solver.tasks[0].time = production_idle_scheduler.clock.now()
+
+    solver.scene_graph_navigation = Mock(side_effect=request_stop)
+    if due_work:
+        solver.rest_until_next_task()
+        stop_state.save.assert_not_called()
+        assert round_stop.pending()
+        assert not config.stop_mower.is_set()
+    else:
+        with pytest.raises(MowerExit):
+            solver.rest_until_next_task()
+        stop_state.save.assert_called_once_with()
+        assert not round_stop.pending()
+        assert config.stop_mower.is_set()
+    solver.scene_graph_navigation.assert_called_once()
+    solver.drone.assert_not_called()
+    solver._idle_sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("due_work", [False, True])
 def test_maintenance_recheck_preserves_round_stop_boundary_without_device_access(
     production_idle_scheduler, monkeypatch, stop_state, due_work
 ):

@@ -1808,6 +1808,12 @@ class DeviceControl(Generic[D]):
                     helpers_rebuilt=helpers_rebuilt,
                 )
             except Exception as exc:
+                if isinstance(exc, DeviceIOBudgetExhausted) and not getattr(
+                    exc, "cleanup_failed", False
+                ):
+                    # 调用方停止观察，保留本次恢复前尚未解决的设备故障。
+                    self._session_error = previous_error
+                    raise
                 if (
                     isinstance(exc, MowerExit)
                     or getattr(exc, "cleanup_failed", False)

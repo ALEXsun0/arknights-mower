@@ -12,8 +12,10 @@ from arknights_mower.solvers import base_mixin, growth
 from arknights_mower.solvers import base_schedule as base
 from arknights_mower.solvers.base_mixin import RoomEntryUnconfirmed
 from arknights_mower.tests import device_screenshot_backend_tests as screenshot_tests
+from arknights_mower.tests.screenshot_adb_tests import CaptureSocket
 from arknights_mower.utils import config, scheduler_task
 from arknights_mower.utils import solver as solver_utils
+from arknights_mower.utils.device import screenshot
 from arknights_mower.utils.device.adb_client import socket as adb_socket
 from arknights_mower.utils.device.adb_client.core import Client
 from arknights_mower.utils.device.application import DeviceControl
@@ -713,17 +715,8 @@ def test_routine_drone_honors_deadline_before_run_order(idle_drone, monkeypatch,
     assert solver.tasks == [task]
 
 
-@pytest.mark.parametrize(
-    "time_out",
-    [
-        screenshot_tests.time_out_shared_adb_handshake,
-        screenshot_tests.time_out_adb_devices,
-        screenshot_tests.time_out_mumu_port_query,
-    ],
-)
-def test_degraded_adb_timeout_at_idle_deadline_keeps_wake_time(
-    idle_drone, monkeypatch, time_out
-):
+@pytest.fixture
+def idle_capture(idle_drone, monkeypatch):
     solver, _, clock = idle_drone
     start = clock.current
     task = SchedulerTask(
@@ -743,11 +736,27 @@ def test_degraded_adb_timeout_at_idle_deadline_keeps_wake_time(
     monkeypatch.setattr(solver_utils, "time", SimpleNamespace(monotonic=monotonic))
     device = screenshot_tests.ScreenshotBackendTests()
     device.setUp()
+    device.session.clock.monotonic = monotonic
+    device.session.clock.sleep = sleep
+    solver.drone = Mock(side_effect=lambda *a, **kw: device.control.capture().unwrap())
+    return solver, task, device, monotonic, sleep
+
+
+@pytest.mark.parametrize(
+    "time_out",
+    [
+        screenshot_tests.time_out_shared_adb_handshake,
+        screenshot_tests.time_out_adb_devices,
+        screenshot_tests.time_out_mumu_port_query,
+    ],
+)
+def test_degraded_adb_timeout_at_idle_deadline_keeps_wake_time(
+    idle_capture, monkeypatch, time_out
+):
+    solver, task, device, monotonic, sleep = idle_capture
     device.conf.device.screenshot_backend = "droidcast"
     assert device.control.capture().ok
     assert device.control._screenshot.degraded
-    device.session.clock.monotonic = monotonic
-    device.session.clock.sleep = sleep
     recover = Mock(wraps=device.control.recover)
     monkeypatch.setattr(device.control, "recover", recover)
     mumu = time_out is screenshot_tests.time_out_mumu_port_query
@@ -764,7 +773,6 @@ def test_degraded_adb_timeout_at_idle_deadline_keeps_wake_time(
         device.simulator.inspect = read_ready
     else:
         device.adb.devices = read_ready
-    solver.drone = Mock(side_effect=lambda *a, **kw: device.control.capture().unwrap())
 
     solver.rest_until_next_task()
 
@@ -776,6 +784,60 @@ def test_degraded_adb_timeout_at_idle_deadline_keeps_wake_time(
     recover.assert_not_called()
     solver._idle_sleep.assert_called_once_with(120, round_end=True)
     assert solver.tasks == [task]
+
+
+@pytest.mark.parametrize("stage", ["transport", "command", "recovery"])
+def test_idle_capture_deadline_does_not_shutdown_device(
+    idle_capture, monkeypatch, stage
+):
+    solver, task, device, monotonic, sleep = idle_capture
+    wake_at = task.time
+    control = device.control
+    control._on_fatal = Mock()
+    recover = Mock(wraps=control.recover)
+    monkeypatch.setattr(control, "recover", recover)
+    if stage == "recovery":
+        device.handle.frames = [ValueError("ADB gzip 帧被截断")]
+
+        def devices(_path, timeout):
+            screenshot_tests.time_out_adb_devices(timeout, monotonic, sleep)
+
+        monkeypatch.setattr(device.adb, "devices", devices)
+    else:
+
+        class SlowReply(CaptureSocket):
+            def recv(self, size):
+                if len(self.sent) == (1 if stage == "transport" else 2):
+                    sleep(self.timeouts[-1])
+                    raise TimeoutError("ADB 截图请求应答超时")
+                return super().recv(size)
+
+        reply = SlowReply(b"")
+        monkeypatch.setattr(screenshot, "time", SimpleNamespace(monotonic=monotonic))
+        monkeypatch.setattr(screenshot, "guard_adb", Mock())
+        monkeypatch.setattr(
+            screenshot.socket,
+            "create_connection",
+            Mock(side_effect=[CaptureSocket(b"27"), reply]),
+        )
+        capture = screenshot.ADBCaptureSession("verified-adb", device.handle.device_id)
+        monkeypatch.setattr(device.handle, "capture_frame", capture.capture_frame)
+
+    solver.rest_until_next_task()
+
+    control._on_fatal.assert_not_called()
+    assert not control.shutdown_requested
+    assert control._state == "connected"
+    assert device.session.last.state == "ready"
+    assert control.execute(lambda target: None).ok
+    if stage == "recovery":
+        recover.assert_called_once()
+    else:
+        assert reply.closed
+        recover.assert_not_called()
+    solver._idle_sleep.assert_called_once_with(120, round_end=True)
+    assert solver.tasks == [task]
+    assert task.time == wake_at
 
 
 @pytest.mark.parametrize("future_return", [False, True])

@@ -29015,7 +29015,6 @@ class BaseSchedulerSolver(
                 logger.warning(f"休眠前未能检查无人机加速：{error}")
             if (
                 config.maintenance_recheck.is_set()
-                or round_stop.pending()
                 or self.find_next_task() is not first
                 or first.time != first_task_time
             ):

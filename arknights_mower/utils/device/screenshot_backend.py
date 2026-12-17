@@ -163,6 +163,14 @@ class ScreenshotFailure(DeviceRecoveryError):
         }
 
 
+def check_caller_deadline():
+    """设备自身到期时保留原截图诊断，调用方到期时交回调度。"""
+    try:
+        io_timeout(0)
+    except (InstanceStartupDeadlineExpired, RecoveryDeadlineExpired):
+        pass
+
+
 class ScreenshotSession:
     """Each capture incident permits one rebuild; failures remain diagnostic only."""
 
@@ -198,11 +206,7 @@ class ScreenshotSession:
         ):
             check_capture_budget()
             if check_device_budget:
-                try:
-                    io_timeout(0)
-                except (InstanceStartupDeadlineExpired, RecoveryDeadlineExpired):
-                    # Keep the original I/O error when the local deadline expires.
-                    pass
+                check_caller_deadline()
 
     def capture(self, capture, rebuild, recover, standard_adb=None):
         self.rebuilt = False

@@ -14,7 +14,10 @@ from arknights_mower.utils.device.adb_client.server import ADB_SERVER_ADDRESS, g
 from arknights_mower.utils.device.capture_time import CaptureRequest
 from arknights_mower.utils.device.io_budget import io_timeout
 from arknights_mower.utils.device.recovery import DeviceRecoveryError
-from arknights_mower.utils.device.screenshot_backend import FrameSizeMismatch
+from arknights_mower.utils.device.screenshot_backend import (
+    FrameSizeMismatch,
+    check_caller_deadline,
+)
 
 WIDTH, HEIGHT = 1920, 1080
 MAX_RAW_BYTES = 16 + WIDTH * HEIGHT * 4
@@ -141,6 +144,8 @@ def _before_capture():
     ):
         raise
     except (OSError, ValueError) as exc:
+        if isinstance(exc, TimeoutError) and not getattr(exc, "cleanup_failed", False):
+            check_caller_deadline()
         raise ADBRequestError(str(exc)) from exc
 
 
